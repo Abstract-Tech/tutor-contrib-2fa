@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.0.5 — 2026-12-01
+
+- Restart Studio OAuth login when its session lacks valid MFA verification or recovery setup is incomplete, preserving the requested page.
+- Keep login-refresh responses and existing API/bearer authentication rules intact.
+- Treat legacy AJAX requests as background requests instead of redirecting them through login.
+- Add regression coverage for separate LMS/Studio sessions, revoked devices, recovery setup and unsafe redirects.
+
 ## 1.0.4 — 2026-11-24
 
 - Add `TWO_FACTOR_AUTHENTICATION_TOKEN_PATHS`. A `GET` of one of the listed exact `/api/` paths that carries a `Bearer` header is no longer stopped by the 2FA gate; the view must check its own token (e.g. `/api/platform_health/v1/summary`). The default is an empty list, so nothing changes unless it is set.

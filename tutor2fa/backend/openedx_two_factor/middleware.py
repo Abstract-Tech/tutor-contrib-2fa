@@ -16,7 +16,7 @@ from django_otp import DEVICE_ID_SESSION_KEY
 from django_otp.models import Device
 from two_factor.utils import default_device
 
-from .continuation import SESSION_KEY, remember_destination
+from .continuation import SESSION_KEY, remember_destination, safe_destination
 from .oauth import (
     AUTHORIZE_PATHS,
     remember_authorization,
@@ -133,6 +133,27 @@ class RequireTwoFactorMiddleware(MiddlewareMixin):
             if path.startswith("/2fa/") and path not in {"/2fa/", "/2fa/challenge/"}:
                 return JsonResponse({"error": "mfa_enrollment_not_available"}, status=403)
             return None
+        # Studio and LMS use separate sessions. Restart Studio OAuth for
+        # browser navigation; leave API/refresh requests to the existing gates.
+        if (
+            request.user.is_authenticated
+            and getattr(settings, "SOCIAL_AUTH_EDX_OAUTH2_KEY", None)
+            and (not verified(request) or recovery_pending(request.user))
+            and path not in {"/logout", "/logout/"}
+            and request.method == "GET"
+            and not path.startswith(("/api/", "/user_api/", "/oauth2/"))
+            and path != "/login_refresh"
+            and request.META.get("HTTP_SEC_FETCH_DEST") in {None, "document"}
+            and not request.META.get("HTTP_AUTHORIZATION")
+            and request.headers.get("X-Requested-With") != "XMLHttpRequest"
+        ):
+            target = request.get_full_path()
+            if not safe_destination(request, target) or path.startswith(
+                ("/login", "/complete/", "/signin")
+            ):
+                target = "/"
+            logout(request)
+            return HttpResponseRedirect("/login/?" + urlencode({"next": target}))
         if verified(request):
             if not recovery_pending(request.user):
                 return None
@@ -156,6 +177,7 @@ class RequireTwoFactorMiddleware(MiddlewareMixin):
                 or path.startswith(("/api/", "/user_api/", "/oauth2/"))
                 and path not in AUTHORIZE_PATHS
                 or destination not in {None, "document"}
+                or request.headers.get("X-Requested-With") == "XMLHttpRequest"
             ):
                 return mfa_required()
             remember_destination(request, request.get_full_path())
@@ -209,7 +231,9 @@ class RequireTwoFactorMiddleware(MiddlewareMixin):
         if path in LOGIN_PATHS:
             return None
         destination = request.META.get("HTTP_SEC_FETCH_DEST")
-        background_request = destination is not None and destination != "document"
+        background_request = (
+            destination is not None and destination != "document"
+        ) or request.headers.get("X-Requested-With") == "XMLHttpRequest"
         if (
             background_request
             or path.startswith(("/api/", "/user_api/", "/oauth2/"))

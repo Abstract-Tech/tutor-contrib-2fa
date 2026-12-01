@@ -585,3 +585,61 @@ def test_jwt_cookie_api_blocked_for_staff_and_unverifiable(client, user, monkeyp
     assert client.get("/api/protected/").status_code == 403
     monkeypatch.setattr(middleware, "jwt_cookie_user", lambda request: None)  # invalid JWT
     assert client.get("/api/protected/").status_code == 403
+
+
+def test_studio_unverified_session_restarts_oauth_instead_of_lms_gate(client, user, settings):
+    settings.SOCIAL_AUTH_EDX_OAUTH2_KEY = "studio"
+    settings.OPENEDX_2FA_LMS_URL = "https://lms.example"
+    sign_in(client)
+    response = client.get("/dashboard?tab=courses", HTTP_SEC_FETCH_DEST="document")
+    assert response.status_code == 302
+    assert response.url == "/login/?next=%2Fdashboard%3Ftab%3Dcourses"
+    assert "_auth_user_id" not in client.session
+
+
+def test_studio_pending_recovery_restarts_oauth(client, user, device, settings):
+    from openedx_two_factor.models import RecoverySetup
+
+    settings.SOCIAL_AUTH_EDX_OAUTH2_KEY = "studio"
+    settings.OPENEDX_2FA_LMS_URL = "https://lms.example"
+    client.force_login(user)
+    session = client.session
+    session[DEVICE_ID_SESSION_KEY] = device.persistent_id
+    session.save()
+    RecoverySetup.objects.create(user=user)
+    assert client.get("/dashboard").url == "/login/?next=%2Fdashboard"
+
+
+@pytest.mark.parametrize(
+    "method,path,destination",
+    [
+        ("get", "/api/protected/", "empty"),
+        ("post", "/dashboard", "document"),
+        ("get", "/dashboard", "iframe"),
+    ],
+)
+def test_studio_incomplete_mfa_keeps_background_requests_blocked(
+    client, user, settings, method, path, destination
+):
+    settings.SOCIAL_AUTH_EDX_OAUTH2_KEY = "studio"
+    sign_in(client)
+    response = getattr(client, method)(path, HTTP_SEC_FETCH_DEST=destination)
+    assert response.status_code == 403
+    assert client.session["_auth_user_id"] == str(user.pk)
+
+
+def test_studio_verified_session_does_not_restart_login(client, user, device, settings):
+    settings.SOCIAL_AUTH_EDX_OAUTH2_KEY = "studio"
+    client.force_login(user)
+    session = client.session
+    session[DEVICE_ID_SESSION_KEY] = device.persistent_id
+    session.save()
+    assert client.get("/dashboard").status_code == 200
+    assert client.session[DEVICE_ID_SESSION_KEY] == device.persistent_id
+
+
+def test_studio_unverified_user_can_log_out(client, user, settings):
+    settings.SOCIAL_AUTH_EDX_OAUTH2_KEY = "studio"
+    client.force_login(user)
+    assert client.get("/logout").status_code == 200
+    assert "_auth_user_id" not in client.session

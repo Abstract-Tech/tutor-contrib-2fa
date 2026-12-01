@@ -346,3 +346,36 @@ def test_excluded_enrolled_user_can_complete_studio_sso(flow, settings):
     backend = SimpleNamespace(name="edx-oauth2", setting=lambda name: "studio")
     restore_studio_mfa(backend, user=user, response=payload)
     assert not getattr(user, "otp_device", None)
+
+
+def test_studio_restart_preserves_lms_session_and_restores_studio_proof(flow):
+    from types import SimpleNamespace
+
+    from django.conf import settings
+    from django.contrib.auth import login
+    from django.contrib.auth.models import AnonymousUser
+    from django.test import RequestFactory, override_settings
+    from openedx_two_factor.oauth import restore_studio_mfa
+
+    lms, user, device, _ = flow
+    studio = Client()
+    studio.force_login(user)
+    with override_settings(SOCIAL_AUTH_EDX_OAUTH2_KEY="studio"):
+        response = studio.get("/dashboard?tab=courses")
+        assert response.url == "/login/?next=%2Fdashboard%3Ftab%3Dcourses"
+        assert "_auth_user_id" not in studio.session
+    # Only the CMS session was cleared. LMS can issue a verified OAuth grant.
+    assert lms.session[DEVICE_ID_SESSION_KEY] == device.persistent_id
+    payload = exchange(code_for(lms)).json()
+    backend = SimpleNamespace(name="edx-oauth2", setting=lambda name: "studio")
+    restore_studio_mfa(backend, user=user, response=payload)
+    request = RequestFactory().get("/complete/edx-oauth2/")
+    request.user = AnonymousUser()
+    request.session = studio.session
+    login(request, user, backend="django.contrib.auth.backends.ModelBackend")
+    request.session.save()
+    studio.cookies[settings.SESSION_COOKIE_NAME] = request.session.session_key
+    with override_settings(SOCIAL_AUTH_EDX_OAUTH2_KEY="studio"):
+        for _ in range(3):
+            assert studio.get("/dashboard?tab=courses").status_code == 200
+        assert studio.session[DEVICE_ID_SESSION_KEY] == device.persistent_id

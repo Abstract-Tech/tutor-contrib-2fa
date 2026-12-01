@@ -15,6 +15,7 @@ from django_otp import DEVICE_ID_SESSION_KEY
 from django_otp.plugins.otp_totp.models import TOTPDevice
 from oauth2_provider.models import AccessToken, Application
 
+from .test_flow import cookies  # noqa: F401
 from .test_oauth import REDIRECT, code_for, exchange
 
 pytestmark = pytest.mark.django_db
@@ -130,3 +131,13 @@ def test_user_without_mfa_policy_needs_no_device(storefront):
     device.delete()
     token = token_for(browser)
     assert bearer(token).status_code == 200
+
+
+def test_studio_unverified_browser_does_not_block_valid_bearer(storefront, settings):
+    browser, user, _ = storefront
+    token = token_for(browser)
+    settings.SOCIAL_AUTH_EDX_OAUTH2_KEY = "studio"
+    studio = Client()
+    studio.force_login(user)
+    assert studio.get(ACCOUNT, HTTP_AUTHORIZATION=f"Bearer {token}").status_code == 200
+    assert studio.session["_auth_user_id"] == str(user.pk)
